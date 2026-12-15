@@ -39,8 +39,7 @@ class PublishCase(unittest.TestCase):
         self.git("add", "README.md"); self.git("commit", "-q", "-m", "start"); self.git("push", "-q", "-u", "origin", "main")
         f.ROOT = self.tmp
         f.LOGS = self.tmp / "logs"
-        f.TASKS = self.tmp / "tasks"
-        (self.tmp / "tickets").mkdir()
+        f.TASKS = self.tmp / "tasks"   # no tickets/ folder, as on a fresh clone (#46)
         self.c = {"repo": str(self.repo), "base_branch": "main", "test_cmd": "true", "models": {}, "plans_dir": str(self.tmp / "plans"),
                   "claude_home": str(self.tmp / "account"), "tracker": {"kind": "github", "repo": "you/app"}}
         self.goal = "add the export\n" + PLANTED_KEY
@@ -124,6 +123,14 @@ class ReviewGateTest(PublishCase):
         self.assertIn("Like a librarian.", self.published(path="docs/forge/7/tutorial.md"))
         self.assertTrue([l for l in self.gh if "pr merge" in l])
         self.assertTrue((self.tmp / "tickets" / "7.closed").exists())
+
+    def test_a_tickets_folder_that_cannot_be_made_stops_before_anything_is_sent(self):
+        (self.tmp / "tickets").write_text("a file where the folder should be")
+        out, stopped = self.close("y")
+        self.assertTrue(stopped, out)
+        self.assertIn("cannot make", out)
+        self.assertEqual(self.gh, [])   # the issue is still open, and no PR was made
+        self.assert_nothing_left_the_machine()
 
     def test_yes_in_full_also_publishes(self):
         out, stopped = self.close("yes")
