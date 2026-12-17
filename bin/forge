@@ -1110,10 +1110,10 @@ def ticket_close(c, key, superseded_by=None, reason=""):
         raise
 
 def close_gate(c, rname, rpath, test_cmd):
-    """The test run at ticket close, in a throwaway checkout of the base branch. Tests may write to their folder, and a folder
+    """The test run at ticket close, in a throwaway checkout of the base branch (origin's copy, where the merged work is). Tests may write to their folder, and a folder
     that is your own checkout would keep what they leave (ignored files, a node_modules) for your next build to run, unsandboxed."""
     wt = WT_ROOT / f"close-{os.getpid()}-{os.urandom(4).hex()}"
-    sh(["git", "worktree", "add", "--detach", str(wt), c["base_branch"]], cwd=rpath)
+    sh(["git", "worktree", "add", "--detach", str(wt), base_ref(c, rpath)], cwd=rpath)
     try:
         seed_worktree(c, rname, rpath, wt)
         return run_gate(test_cmd, wt)
@@ -1144,8 +1144,13 @@ def _close(c, key, tasks, superseded_by, reason, before, on_yes, retry):
     rname, rpath, test_cmd, _ = repo_for(c, tasks[0][1])
     cur = sh(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=rpath, check=False).stdout.strip()
     if cur != c["base_branch"]: die(f"{rpath} is on {cur}, not {c['base_branch']}; switch first")
-    sh(["git", "pull", "-q", "--ff-only"], cwd=rpath, check=False, env=git_env(c))
-    print(f"running {test_cmd} on {rname} {c['base_branch']}…", flush=True)
+    fetched = sh(["git", "fetch", "--quiet", "origin", c["base_branch"]], cwd=rpath, check=False, env=git_env(c))
+    if fetched.returncode != 0 and sh(["git", "remote", "get-url", "origin"], cwd=rpath, check=False).returncode == 0:
+        die(f"git fetch origin {c['base_branch']} failed in {rpath}, so the tests could run on old code; not closing {key}: {' '.join(fetched.stderr.split())[-200:]}\nFix that, then {retry}.")
+    ref = base_ref(c, rpath)
+    if sh(["git", "pull", "-q", "--ff-only"], cwd=rpath, check=False, env=git_env(c)).returncode != 0 and ref != c["base_branch"]:
+        print(f"note: your {c['base_branch']} in {rpath} could not be fast-forwarded; the tests run on {ref}")
+    print(f"running {test_cmd} on {rname} {ref}…", flush=True)
     status, tail = close_gate(c, rname, rpath, test_cmd)
     if status != "green": print(tail[-2000:]); die(f"{c['base_branch']} is {status}; not closing {key}")
     prs = [st.get("pr_url") for t, s, st in tasks if st.get("pr_url")]
@@ -3848,7 +3853,7 @@ Sends the task back. defect = code wrong (false accept if the tech lead had appr
 --repo NAME moves the task to another mapped repo (its files turned out to live there): the old worktree and branch are dropped and it starts fresh in the new repo.""",
   "ticket": """forge ticket KEY | close KEY
 ticket KEY     fetch the issue (title, body, comments) into tickets/KEY.md
-close KEY      when every subtask is approved: verifies each is merged (its PR, or its branch when it has none), runs the repo's tests on main, closes the issue with the PR list. Nothing else closes issues.
+close KEY      when every subtask is approved: verifies each is merged (its PR, or its branch when it has none), runs the repo's tests on origin's main, closes the issue with the PR list. Nothing else closes issues.
 close KEY --superseded-by NEW --reason "..."
                same, but owner steps still open (no PR) are withdrawn: their acceptance criterion moved to issue NEW. The audit and the closing comment record the reason. Worker subtasks must still be approved.""",
   "clean": "forge clean <id> | --done\nRemoves worktrees (and branches if not approved). --done cleans every approved task. Safe after a merge.",
